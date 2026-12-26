@@ -86,19 +86,28 @@ ESP32 bekerja pada logika 3.3V sehingga buzzer 5V dikendalikan melalui transisto
 
 ---
 
-## 3. Setup Firmware ESP32 (Arduino IDE)
+## 3. Setup Firmware ESP32 (PlatformIO / VS Code)
 
-1. Install board package **ESP32 by Espressif Systems** melalui Boards Manager.
-2. Install library berikut melalui Library Manager:
-   - **MFRC522** (GithubCommunity)
-   - **LiquidCrystal I2C** (Frank de Brabander)
-   - **ArduinoJson** (Benoit Blanchon, versi 7+)
-3. Buka folder `firmware/smart_nfc_esp32/`.
-4. Salin `config.example.h` menjadi `config.h`, lalu isi:
-   - `WIFI_SSID` dan `WIFI_PASSWORD` (harus Wi-Fi **2.4 GHz**)
+Struktur folder firmware sudah mengikuti standar **PlatformIO**:
+```text
+firmware/smart_nfc_esp32/
+├── platformio.ini
+├── include/
+│   ├── config.example.h
+│   └── config.h          (dibuat manual, otomatis di-ignore Git)
+└── src/
+    └── main.cpp
+```
+
+Langkah upload:
+1. Buka VS Code dengan ekstensi **PlatformIO IDE**.
+2. Klik **Open Project** lalu pilih folder `firmware/smart_nfc_esp32`.
+3. Salin `include/config.example.h` menjadi `include/config.h`, lalu isi:
+   - `WIFI_SSID` dan `WIFI_PASSWORD` (wajib Wi-Fi **2.4 GHz**)
    - `API_BASE_URL` (contoh: `http://192.168.1.100:8000`)
    - `DEVICE_TOKEN` (harus sama persis dengan `NFC_DEVICE_TOKEN` di `.env`)
-5. Pilih board **DOIT ESP32 DEVKIT V1**, pilih COM port, lalu **Upload**.
+4. Library (`MFRC522`, `LiquidCrystal_I2C`, `ArduinoJson`) otomatis diunduh dari `platformio.ini` saat build pertama.
+5. Klik **PlatformIO: Upload** (atau jalankan `pio run -t upload` di terminal folder tersebut), lalu pantau log lewat **Serial Monitor** (`115200` baud).
 
 ---
 

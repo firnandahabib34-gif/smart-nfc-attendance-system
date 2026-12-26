@@ -1,9 +1,9 @@
 #pragma once
 
-// Salin file ini menjadi "config.h" lalu sesuaikan nilainya.
-// JANGAN commit config.h ke GitHub karena berisi password Wi-Fi & token API.
+// Salin file ini menjadi "include/config.h" lalu sesuaikan nilainya.
+// JANGAN commit include/config.h ke GitHub karena berisi password Wi-Fi & token API.
 
-// ===== Wi-Fi (harus satu jaringan dengan laptop/Laragon) =====
+// ===== Wi-Fi (wajib 2.4 GHz, satu jaringan dengan laptop/Laragon) =====
 #define WIFI_SSID       "NAMA_WIFI_ANDA"
 #define WIFI_PASSWORD   "PASSWORD_WIFI_ANDA"
 
@@ -20,7 +20,7 @@
 #define LCD_ROWS        2
 
 // ===== Mapping Pin ESP32 DevKit V1 =====
-// MFRC522 (SPI - WAJIB 3.3V!)
+// MFRC522 (SPI — WAJIB 3.3V!)
 #define PIN_RC522_SS    5
 #define PIN_RC522_RST   4
 // SCK=18, MISO=19, MOSI=23 (hardware SPI default ESP32)

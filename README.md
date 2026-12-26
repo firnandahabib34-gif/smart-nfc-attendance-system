@@ -75,12 +75,12 @@ php artisan key:generate
    php artisan serve --host=0.0.0.0 --port=8000
    ```
 
-## Konfigurasi ESP32
+## Konfigurasi ESP32 (PlatformIO)
 
-1. Buka `firmware/smart_nfc_esp32/smart_nfc_esp32.ino` di Arduino IDE.
-2. Salin `config.example.h` menjadi `config.h` *(sudah masuk `.gitignore`)* lalu isi Wi-Fi, IP laptop (`ipconfig`), dan `DEVICE_TOKEN` yang sama dengan `.env`.
-3. Install library: **MFRC522**, **LiquidCrystal I2C**, dan **ArduinoJson**.
-4. Upload ke board **DOIT ESP32 DEVKIT V1**.
+1. Buka folder `firmware/smart_nfc_esp32/` sebagai project di **PlatformIO (VS Code)**.
+2. Salin `include/config.example.h` menjadi `include/config.h` *(sudah masuk `.gitignore`)* lalu isi Wi-Fi (2.4 GHz), IP laptop (`ipconfig`), dan `DEVICE_TOKEN` yang sama dengan `.env`.
+3. Library (`MFRC522`, `LiquidCrystal_I2C`, `ArduinoJson`) akan otomatis terpasang melalui `platformio.ini`.
+4. Klik **Upload** (atau jalankan `pio run -t upload`) dan pantau lewat Serial Monitor `115200` baud.
 
 ## Endpoint API Perangkat
 

@@ -1,5 +1,5 @@
 /*
- * Smart NFC Attendance System — Firmware ESP32 + MFRC522
+ * Smart NFC Attendance System — Firmware ESP32 + MFRC522 (PlatformIO)
  *
  * Komponen:
  *   - ESP32 DevKit V1
@@ -8,17 +8,14 @@
  *   - Buzzer 5V (dikendalikan transistor NPN via GPIO 25)
  *   - LED Hijau & LED Merah (+ resistor 220-330 ohm)
  *
- * Library Arduino IDE yang dibutuhkan:
- *   - MFRC522 by GithubCommunity
- *   - LiquidCrystal I2C by Frank de Brabander
- *   - ArduinoJson by Benoit Blanchon (v7+)
- *
- * Langkah pakai:
- *   1. Salin config.example.h menjadi config.h
- *   2. Isi Wi-Fi, IP Laragon (API_BASE_URL), dan DEVICE_TOKEN
- *   3. Pilih board "DOIT ESP32 DEVKIT V1" lalu upload
+ * Cara pakai di PlatformIO (VS Code):
+ *   1. Buka folder "firmware/smart_nfc_esp32" sebagai project PlatformIO
+ *   2. Salin include/config.example.h menjadi include/config.h
+ *   3. Isi Wi-Fi, IP Laragon (API_BASE_URL), dan DEVICE_TOKEN
+ *   4. Klik Upload (ikon panah kanan) lalu buka Serial Monitor (115200 baud)
  */
 
+#include <Arduino.h>
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
@@ -172,7 +169,7 @@ void pollServerStatus() {
 
       if (!pending.isNull()) {
         enrollModeActive = true;
-        enrollNim = pending["student_number"].as<String>();
+        enrollNim = String(pending["student_number"] | "");
       } else {
         enrollModeActive = false;
         enrollNim = "";
@@ -243,10 +240,10 @@ void sendCardScan(const String& uid) {
     return;
   }
 
-  String event = doc["event"].as<String>();
-  String status = doc["status"].as<String>();
-  String line1 = doc["line1"] | ("HTTP " + String(code));
-  String line2 = doc["line2"] | uid;
+  String event = String(doc["event"] | "");
+  String status = String(doc["status"] | "");
+  String line1 = String(doc["line1"] | ("HTTP " + String(code)));
+  String line2 = String(doc["line2"] | uid.c_str());
 
   if (code == 200) {
     if (event == "nfc_enrolled") {

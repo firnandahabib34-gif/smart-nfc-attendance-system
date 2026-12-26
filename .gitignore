@@ -19,7 +19,8 @@
 /storage/*.key
 /storage/pail
 /vendor
-firmware/smart_nfc_esp32/config.h
+firmware/smart_nfc_esp32/include/config.h
+firmware/smart_nfc_esp32/.pio/
 Homestead.json
 Homestead.yaml
 Thumbs.db
