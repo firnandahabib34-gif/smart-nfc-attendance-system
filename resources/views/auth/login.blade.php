@@ -119,9 +119,9 @@
                 {{-- Daftar fitur unggulan --}}
                 <div class="space-y-3">
                     @foreach ([
-                        'Manajemen data mahasiswa',
-                        'Pencatatan dan rekap absensi',
-                        'Ekspor laporan bulanan CSV'
+                        'Manajemen data mahasiswa & jadwal kuliah',
+                        'Absensi otomatis NFC berbasis jadwal',
+                        'Ekspor laporan PDF & CSV'
                     ] as $fitur)
                         <div class="flex items-center gap-3 text-sm">
                             <div class="w-8 h-8 rounded-lg bg-white/20 flex items-center justify-center flex-shrink-0">
@@ -258,20 +258,14 @@
                     @enderror
                 </div>
 
-                {{-- Remember Me + Lupa Password --}}
+                {{-- Remember Me (closed admin system: tanpa lupa password / registrasi publik) --}}
                 <div class="flex items-center justify-between">
                     <label class="flex items-center gap-2 cursor-pointer">
                         <input type="checkbox" name="remember"
                                class="w-4 h-4 rounded border-gray-300 text-emerald-800 focus:ring-emerald-700">
                         <span class="text-sm text-gray-600">Ingat saya</span>
                     </label>
-
-                    @if (Route::has('password.request'))
-                        <a href="{{ route('password.request') }}"
-                           class="text-sm text-emerald-800 hover:text-emerald-950 font-medium">
-                            Lupa password?
-                        </a>
-                    @endif
+                    <span class="text-xs text-gray-400">Akses khusus admin</span>
                 </div>
 
                 {{-- Tombol Submit --}}

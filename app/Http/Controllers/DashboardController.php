@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Attendance;
+use App\Models\Schedule;
 use App\Models\Student;
 use Illuminate\Support\Carbon;
 
@@ -16,7 +17,7 @@ class DashboardController extends Controller
         $weekly = Attendance::query()
             ->selectRaw('attendance_date, COUNT(*) as total')
             ->whereBetween('attendance_date', [$weekStart, $today])
-            ->whereIn('status', ['present', 'late'])
+            ->whereIn('status', ['hadir', 'terlambat', 'present', 'late'])
             ->groupBy('attendance_date')
             ->pluck('total', 'attendance_date');
 
@@ -30,14 +31,21 @@ class DashboardController extends Controller
             ];
         });
 
+        $todaySchedules = Schedule::query()
+            ->where('is_active', true)
+            ->where('day_of_week', $today->dayOfWeekIso)
+            ->orderBy('start_time')
+            ->get();
+
         return view('dashboard', [
             'studentCount' => Student::where('is_active', true)->count(),
             'todayCount' => Attendance::whereDate('attendance_date', $today)
-                ->whereIn('status', ['present', 'late'])->count(),
+                ->whereIn('status', ['hadir', 'terlambat', 'present', 'late'])->count(),
             'lateCount' => Attendance::whereDate('attendance_date', $today)
-                ->where('status', 'late')->count(),
+                ->whereIn('status', ['terlambat', 'late'])->count(),
             'nfcCount' => Student::whereNotNull('nfc_uid')->count(),
-            'recentAttendances' => Attendance::with('student')
+            'todaySchedules' => $todaySchedules,
+            'recentAttendances' => Attendance::with(['student', 'schedule'])
                 ->whereDate('attendance_date', $today)
                 ->latest('updated_at')
                 ->limit(6)

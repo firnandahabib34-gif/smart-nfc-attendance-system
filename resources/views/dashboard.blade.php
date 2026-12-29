@@ -5,6 +5,7 @@
 @section('content')
     <div class="page-heading">
         <div><h1>Ringkasan</h1><p>{{ now()->translatedFormat('l, d F Y') }}</p></div>
+        <a class="button button-primary" href="{{ route('schedules.index') }}">Kelola jadwal kuliah</a>
     </div>
 
     <section class="stat-grid" aria-label="Statistik hari ini">
@@ -16,11 +17,11 @@
 
     <div class="dashboard-grid">
         <section class="panel">
-            <div class="panel-heading"><div><div class="panel-title">Kehadiran 7 hari</div><div class="panel-subtitle">Jumlah mahasiswa hadir per hari</div></div><a class="text-link" href="{{ route('attendance.index') }}">Lihat laporan <span aria-hidden="true">→</span></a></div>
+            <div class="panel-heading"><div><div class="panel-title">Kehadiran 7 hari</div><div class="panel-subtitle">Jumlah sesi hadir per hari</div></div><a class="text-link" href="{{ route('attendance.index') }}">Lihat laporan <span aria-hidden="true">→</span></a></div>
             <div class="chart" role="img" aria-label="Grafik kehadiran tujuh hari terakhir">
                 @foreach ($chart as $item)
                     @php($barHeight = max(4, (int) (($item['total'] / $chartMaximum) * 142)))
-                    <div class="chart-item" title="{{ $item['date'] }} · {{ $item['total'] }} mahasiswa">
+                    <div class="chart-item" title="{{ $item['date'] }} · {{ $item['total'] }} sesi">
                         <span class="chart-value">{{ $item['total'] ?: '' }}</span>
                         <svg class="chart-bar-wrap" viewBox="0 0 28 142" aria-hidden="true">
                             <rect class="chart-bar" x="0" y="{{ 142 - $barHeight }}" width="28" height="{{ $barHeight }}" rx="4" />
@@ -31,16 +32,39 @@
             </div>
         </section>
         <section class="panel">
-            <div class="panel-heading"><div><div class="panel-title">Aktivitas hari ini</div><div class="panel-subtitle">Absensi terbaru yang tercatat</div></div><a class="text-link" href="{{ route('attendance.index') }}">Semua <span aria-hidden="true">→</span></a></div>
-            @if ($recentAttendances->isEmpty())
-                <div class="empty-state">Belum ada absensi tercatat hari ini.</div>
+            <div class="panel-heading"><div><div class="panel-title">Jadwal hari ini</div><div class="panel-subtitle">{{ now()->translatedFormat('l') }} · {{ $todaySchedules->count() }} sesi offline</div></div><a class="text-link" href="{{ route('schedules.index') }}">Semua <span aria-hidden="true">→</span></a></div>
+            @if ($todaySchedules->isEmpty())
+                <div class="empty-state">Tidak ada jadwal kuliah offline hari ini.</div>
             @else
-                <div class="table-wrap"><table class="data-table"><thead><tr><th>Mahasiswa</th><th>Masuk</th><th>Status</th></tr></thead><tbody>
-                    @foreach ($recentAttendances as $attendance)
-                        <tr><td><div class="person-cell"><span class="avatar">{{ mb_substr($attendance->student->name, 0, 1) }}</span><span><span class="person-name">{{ $attendance->student->name }}</span><span class="person-id">{{ $attendance->student->student_number }}</span></span></div></td><td>{{ $attendance->check_in ? substr($attendance->check_in, 0, 5) : '—' }}</td><td><span class="badge badge-{{ $attendance->status }}">{{ ['present' => 'Hadir', 'late' => 'Terlambat', 'absent' => 'Alpha', 'excused' => 'Izin'][$attendance->status] }}</span></td></tr>
+                <div class="table-wrap"><table class="data-table"><thead><tr><th>Jam</th><th>MK</th><th>Kelas</th></tr></thead><tbody>
+                    @foreach ($todaySchedules as $schedule)
+                        <tr>
+                            <td><strong>{{ $schedule->time_range }}</strong></td>
+                            <td><span class="person-name">{{ $schedule->course_code }}</span><span class="person-id">{{ $schedule->course_name }} · {{ $schedule->type_label }}</span></td>
+                            <td>{{ $schedule->class_name }}<span class="person-id">{{ $schedule->room ?: '—' }}</span></td>
+                        </tr>
                     @endforeach
                 </tbody></table></div>
             @endif
         </section>
     </div>
+
+    <section class="panel" style="margin-top:16px">
+        <div class="panel-heading"><div><div class="panel-title">Aktivitas absensi hari ini</div><div class="panel-subtitle">Absensi terbaru yang tercatat</div></div><a class="text-link" href="{{ route('attendance.index') }}">Semua laporan <span aria-hidden="true">→</span></a></div>
+        @if ($recentAttendances->isEmpty())
+            <div class="empty-state">Belum ada absensi tercatat hari ini.</div>
+        @else
+            <div class="table-wrap"><table class="data-table"><thead><tr><th>Mahasiswa</th><th>Mata Kuliah</th><th>Masuk</th><th>Pulang</th><th>Status</th></tr></thead><tbody>
+                @foreach ($recentAttendances as $attendance)
+                    <tr>
+                        <td><div class="person-cell"><span class="avatar">{{ mb_substr($attendance->student->name, 0, 1) }}</span><span><span class="person-name">{{ $attendance->student->name }}</span><span class="person-id">{{ $attendance->student->student_number }}</span></span></div></td>
+                        <td>{{ $attendance->schedule?->course_code ?? '—' }}<span class="person-id">{{ $attendance->schedule?->course_name ?? 'Tanpa jadwal' }}</span></td>
+                        <td>{{ $attendance->check_in ? substr($attendance->check_in, 0, 5) : '—' }}</td>
+                        <td>{{ $attendance->check_out ? substr($attendance->check_out, 0, 5) : '—' }}</td>
+                        <td><span class="badge {{ $attendance->status_badge_class }}">{{ $attendance->status_label }}</span></td>
+                    </tr>
+                @endforeach
+            </tbody></table></div>
+        @endif
+    </section>
 @endsection

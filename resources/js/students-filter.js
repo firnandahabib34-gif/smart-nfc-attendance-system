@@ -17,8 +17,6 @@ const openEditModal = (button, values = null) => {
     editForm.elements.phone.value = student.phone || button.dataset.phone || '';
     editForm.elements.class_name.value = student.class_name || button.dataset.class || '';
     editForm.elements.is_active.value = String(student.is_active ?? button.dataset.active ?? '1');
-    editForm.elements.department.value = 'Teknik Informatika';
-    editForm.elements.program.value = 'Informatika';
     editModal.showModal();
 };
 
@@ -63,28 +61,13 @@ if (modalState && editModal && editForm) {
 
 if (form) {
     const search = form.querySelector('[name="q"]');
-    const department = form.querySelector('[name="department"]');
-    const program = form.querySelector('[name="program"]');
     const className = form.querySelector('[name="class_name"]');
-    const status = form.querySelector('[name="status"]');
     const results = document.querySelector('#student-results');
     const pagination = document.querySelector('#student-pagination');
     const count = document.querySelector('#student-count');
+    const suffix = count?.textContent.includes('·') ? ` · ${count.textContent.split('·').slice(1).join('·').trim()}` : '';
     let debounceTimer;
     let activeRequest;
-    const programsByDepartment = JSON.parse(department.dataset.programsByDepartment);
-
-    const updateProgramOptions = (selectedProgram = '') => {
-        const availablePrograms = department.value
-            ? (programsByDepartment[department.value] || [])
-            : [...new Set(Object.values(programsByDepartment).flat())].sort();
-
-        program.replaceChildren(new Option('Semua program studi', ''));
-        availablePrograms.forEach((name) => program.add(new Option(name, name)));
-        program.value = availablePrograms.includes(selectedProgram) ? selectedProgram : '';
-    };
-
-    updateProgramOptions(program.value);
 
     const updateResults = async (targetUrl = null) => {
         const url = new URL(targetUrl || form.action, window.location.origin);
@@ -113,7 +96,7 @@ if (form) {
             const data = await response.json();
             results.innerHTML = data.rows;
             pagination.innerHTML = data.pagination;
-            count.textContent = `${data.total} data mahasiswa`;
+            if (count) count.textContent = `${data.total} data mahasiswa${suffix}`;
             window.history.replaceState({}, '', `${url.pathname}${url.search}`);
         } catch (error) {
             if (error.name !== 'AbortError') {
@@ -124,18 +107,12 @@ if (form) {
         }
     };
 
-    search.addEventListener('input', () => {
+    search?.addEventListener('input', () => {
         window.clearTimeout(debounceTimer);
         debounceTimer = window.setTimeout(() => updateResults(), 250);
     });
 
-    status.addEventListener('change', () => updateResults());
-    department.addEventListener('change', () => {
-        updateProgramOptions();
-        updateResults();
-    });
-    program.addEventListener('change', () => updateResults());
-    className.addEventListener('change', () => updateResults());
+    className?.addEventListener('change', () => updateResults());
     form.addEventListener('submit', (event) => {
         event.preventDefault();
         window.clearTimeout(debounceTimer);
@@ -151,12 +128,8 @@ if (form) {
             updateResults(pageLink.href);
         } else if (resetLink) {
             event.preventDefault();
-            search.value = '';
-            department.value = '';
-            updateProgramOptions();
-            program.value = '';
-            className.value = '';
-            status.value = '';
+            if (search) search.value = '';
+            if (className) className.value = '';
             updateResults(resetLink.href);
         }
     });

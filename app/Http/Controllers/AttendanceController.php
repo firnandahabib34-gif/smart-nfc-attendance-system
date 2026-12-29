@@ -2,19 +2,21 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AppSetting;
 use App\Models\Attendance;
 use App\Models\NfcLog;
+use App\Models\Schedule;
 use App\Models\Student;
-use App\Models\User;
+use Barryvdh\DomPDF\Facade\Pdf;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
-use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -27,10 +29,12 @@ class AttendanceController extends Controller
         'updated' => 'Pembaruan kartu',
         'detached' => 'Kartu dilepas',
         'enroll_conflict' => 'Konflik kartu',
+        'no_schedule' => 'Tidak ada jadwal',
         'attendance_scan' => 'Kartu tak dikenal',
         'attendance_check_in' => 'Absen masuk',
         'attendance_check_out' => 'Absen pulang',
         'attendance_cooldown' => 'Double-tap diabaikan',
+        'attendance_checkout_too_early' => 'Belum waktu pulang',
         'attendance_duplicate' => 'Sudah lengkap',
     ];
 
@@ -42,10 +46,8 @@ class AttendanceController extends Controller
 
     public function nfcIndex(): View
     {
-        $pendingEnrollment = $this->activePendingEnrollment();
-
         return view('nfc.index', [
-            'recentLogs' => NfcLog::with('student')->latest()->limit(15)->get(),
+            'recentLogs' => NfcLog::with(['student', 'schedule'])->latest()->limit(15)->get(),
             'pendingStudents' => Student::where('is_active', true)
                 ->whereNull('nfc_uid')
                 ->orderBy('name')
@@ -54,10 +56,10 @@ class AttendanceController extends Controller
                 ->whereNotNull('nfc_uid')
                 ->orderByDesc('nfc_registered_at')
                 ->get(),
-            'pendingEnrollment' => $pendingEnrollment,
+            'pendingEnrollment' => $this->activePendingEnrollment(),
             'classes' => config('academic.class_options'),
             'deviceApiConfigured' => filled(config('services.nfc.device_token')),
-            'scanCooldownSeconds' => max(0, (int) config('services.nfc.scan_cooldown_seconds', 60)),
+            'scanCooldownSeconds' => AppSetting::getInt('schedule_cooldown_seconds', 60),
             'enrollmentTtlSeconds' => max(15, (int) config('services.nfc.enrollment_ttl_seconds', 120)),
             'eventLabels' => self::EVENT_LABELS,
             'resultLabels' => self::RESULT_LABELS,
@@ -66,7 +68,7 @@ class AttendanceController extends Controller
 
     public function nfcStatus(): JsonResponse
     {
-        $logs = NfcLog::with('student')
+        $logs = NfcLog::with(['student', 'schedule'])
             ->latest()
             ->limit(15)
             ->get()
@@ -74,6 +76,7 @@ class AttendanceController extends Controller
                 'id' => $log->id,
                 'time' => $log->created_at?->format('d M Y H:i:s'),
                 'student_name' => $log->student?->name ?? 'Tidak dikenal',
+                'course_code' => $log->schedule?->course_code,
                 'nfc_uid' => $log->nfc_uid ?: '—',
                 'event_type' => $log->event_type,
                 'event_label' => self::EVENT_LABELS[$log->event_type] ?? $log->event_type,
@@ -148,129 +151,130 @@ class AttendanceController extends Controller
 
     public function index(Request $request): View
     {
-        $filters = $request->validate([
-            'month' => ['nullable', 'date_format:Y-m'],
-            'year' => ['nullable', 'integer', 'between:2000,2100'],
-            'month_number' => ['nullable', 'integer', 'between:1,12'],
-            'day' => ['nullable', 'integer', 'between:1,31'],
-            'class_name' => ['nullable', Rule::in(config('academic.class_options'))],
-            'status' => ['nullable', 'in:present,late,absent,excused'],
-        ]);
-        $legacyMonth = isset($filters['month'])
-            ? CarbonImmutable::createFromFormat('!Y-m', $filters['month'])
-            : null;
-        $year = (int) ($filters['year'] ?? $legacyMonth?->year ?? now()->year);
-        $monthNumber = (int) ($filters['month_number'] ?? $legacyMonth?->month ?? now()->month);
-        $hasPeriodFilter = isset($filters['year']) || isset($filters['month_number']) || $legacyMonth !== null;
-        $day = isset($filters['day']) ? (int) $filters['day'] : ($hasPeriodFilter ? null : now()->day);
+        $filterState = $this->parseAttendanceFilters($request);
+        $query = $this->buildAttendanceQuery($filterState);
 
-        if ($day !== null && ! checkdate($monthNumber, $day, $year)) {
-            throw ValidationException::withMessages([
-                'day' => 'Tanggal tidak valid untuk bulan dan tahun yang dipilih.',
-            ]);
-        }
+        $summaryBase = clone $query;
+        $statusCounts = (clone $summaryBase)
+            ->selectRaw('attendances.status, COUNT(*) as total')
+            ->groupBy('attendances.status')
+            ->pluck('total', 'status');
 
-        $periodStart = CarbonImmutable::createFromDate($year, $monthNumber, 1);
-        $historyDays = DB::table('attendances')
-            ->select('attendance_date')
-            ->whereBetween('attendance_date', [$periodStart->startOfMonth(), $periodStart->endOfMonth()])
-            ->when($day !== null, fn ($query) => $query->whereDay('attendance_date', $day))
-            ->when(isset($filters['status']), fn ($query) => $query->where('status', $filters['status']))
-            ->when(isset($filters['class_name']), fn ($query) => $query->whereExists(
-                fn ($query) => $query->selectRaw('1')
-                    ->from('students')
-                    ->whereColumn('students.id', 'attendances.student_id')
-                    ->where('students.class_name', $filters['class_name']),
-            ))
-            ->distinct()
-            ->orderByDesc('attendance_date')
-            ->paginate(1, ['attendance_date'], 'history_page')
-            ->withQueryString();
-        $dates = $historyDays->getCollection()->pluck('attendance_date');
-        $attendances = Attendance::with('student')
-            ->whereIn('attendance_date', $dates)
-            ->where(function ($query) use ($filters): void {
-                $query
-                    ->when(isset($filters['status']), fn ($query) => $query->where('status', $filters['status']))
-                    ->when(isset($filters['class_name']), fn ($query) => $query->whereHas(
-                        'student',
-                        fn ($query) => $query->where('class_name', $filters['class_name']),
-                    ));
-            })
-            ->join('students', 'attendances.student_id', '=', 'students.id')
+        $attendances = $query
+            ->orderByDesc('attendances.attendance_date')
             ->orderByRaw($this->classOrderSql(), config('academic.class_options'))
             ->orderBy('students.name')
             ->select('attendances.*')
-            ->get();
+            ->paginate(20)
+            ->withQueryString();
 
         return view('attendance.index', [
             'attendances' => $attendances,
-            'historyDays' => $historyDays,
-            'historyDate' => $dates->first(),
-            'year' => $year,
-            'monthNumber' => $monthNumber,
-            'day' => $day,
+            'mode' => $filterState['mode'],
+            'date' => $filterState['date'],
+            'week' => $filterState['week'],
+            'month' => $filterState['month'],
+            'periodLabel' => $filterState['period_label'],
             'classes' => config('academic.class_options'),
-            'years' => $this->availableYears(),
-            'daysInMonth' => $periodStart->daysInMonth,
-            'periodLabel' => $periodStart->translatedFormat('F Y'),
+            'schedules' => Schedule::orderBy('day_of_week')->orderBy('start_time')->get(),
+            'statusOptions' => [
+                'hadir' => 'Hadir',
+                'terlambat' => 'Terlambat',
+                'alpha' => 'Alpha',
+                'izin' => 'Izin',
+                'sakit' => 'Sakit',
+            ],
+            'summary' => [
+                'hadir' => (int) ($statusCounts['hadir'] ?? 0) + (int) ($statusCounts['present'] ?? 0),
+                'terlambat' => (int) ($statusCounts['terlambat'] ?? 0) + (int) ($statusCounts['late'] ?? 0),
+                'alpha' => (int) ($statusCounts['alpha'] ?? 0) + (int) ($statusCounts['absent'] ?? 0),
+                'izin' => (int) ($statusCounts['izin'] ?? 0) + (int) ($statusCounts['excused'] ?? 0),
+                'sakit' => (int) ($statusCounts['sakit'] ?? 0),
+            ],
+            'selectedClass' => $filterState['class_name'],
+            'selectedScheduleId' => $filterState['schedule_id'],
+            'selectedStatus' => $filterState['status'],
         ]);
     }
 
     public function export(Request $request): StreamedResponse
     {
-        $validated = $request->validate([
-            'month' => ['required', 'date_format:Y-m'],
-            'day' => ['nullable', 'integer', 'between:1,31'],
-            'class_name' => ['nullable', Rule::in(config('academic.class_options'))],
-            'status' => ['nullable', 'in:present,late,absent,excused'],
-        ]);
-        $start = CarbonImmutable::createFromFormat('!Y-m-d', $validated['month'].'-01');
-        if (isset($validated['day']) && ! checkdate($start->month, (int) $validated['day'], $start->year)) {
-            throw ValidationException::withMessages([
-                'day' => 'Tanggal tidak valid untuk bulan dan tahun yang dipilih.',
-            ]);
-        }
-
-        $rows = Attendance::with('student')
-            ->whereBetween('attendance_date', [$start->startOfMonth(), $start->endOfMonth()])
-            ->when(isset($validated['day']), fn ($query) => $query->whereDay('attendance_date', $validated['day']))
-            ->when(isset($validated['status']), fn ($query) => $query->where('status', $validated['status']))
-            ->when(isset($validated['class_name']), fn ($query) => $query->whereHas(
-                'student',
-                fn ($query) => $query->where('class_name', $validated['class_name']),
-            ))
-            ->join('students', 'attendances.student_id', '=', 'students.id')
+        $filterState = $this->parseAttendanceFilters($request);
+        $rows = $this->buildAttendanceQuery($filterState)
+            ->orderByDesc('attendances.attendance_date')
             ->orderByRaw($this->classOrderSql(), config('academic.class_options'))
-            ->orderBy('attendance_date')
-            ->orderBy('student_id')
+            ->orderBy('students.name')
             ->select('attendances.*')
             ->get();
 
+        $filename = 'laporan-absensi-'.$filterState['file_slug'].'.csv';
+
         return response()->streamDownload(function () use ($rows) {
             $file = fopen('php://output', 'w');
-            fputcsv($file, ['NIM', 'Nama', 'Program Studi', 'Kelas', 'Tanggal', 'Status', 'Jam Masuk', 'Jam Keluar', 'Sumber']);
+            fputcsv($file, ['Tanggal', 'NIM', 'Nama', 'Kelas', 'Kode MK', 'Mata Kuliah', 'Jenis', 'Ruangan', 'Jam Masuk', 'Jam Pulang', 'Status', 'Sumber']);
 
             foreach ($rows as $row) {
                 fputcsv($file, [
-                    $row->student->student_number,
-                    $row->student->name,
-                    $row->student->program,
-                    $row->student->class_name,
-                    $row->attendance_date->format('Y-m-d'),
-                    $row->status,
+                    $row->attendance_date?->format('Y-m-d'),
+                    $row->student?->student_number,
+                    $row->student?->name,
+                    $row->student?->class_name,
+                    $row->schedule?->course_code ?? '-',
+                    $row->schedule?->course_name ?? 'Tanpa jadwal',
+                    $row->schedule?->type_label ?? '-',
+                    $row->room ?: ($row->schedule?->room ?? '-'),
                     $row->check_in,
                     $row->check_out,
-                    $row->source,
+                    $row->status_label,
+                    $row->source_label,
                 ]);
             }
 
             fclose($file);
-        }, 'laporan-absensi-'.$validated['month'].'.csv');
+        }, $filename, [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+        ]);
+    }
+
+    public function exportPdf(Request $request): Response
+    {
+        $filterState = $this->parseAttendanceFilters($request);
+        $rows = $this->buildAttendanceQuery($filterState)
+            ->orderByDesc('attendances.attendance_date')
+            ->orderByRaw($this->classOrderSql(), config('academic.class_options'))
+            ->orderBy('students.name')
+            ->select('attendances.*')
+            ->get();
+
+        $selectedSchedule = $filterState['schedule_id']
+            ? Schedule::find($filterState['schedule_id'])
+            : null;
+
+        $summary = [
+            'hadir' => $rows->whereIn('status', ['hadir', 'present'])->count(),
+            'terlambat' => $rows->whereIn('status', ['terlambat', 'late'])->count(),
+            'alpha' => $rows->whereIn('status', ['alpha', 'absent'])->count(),
+            'izin' => $rows->whereIn('status', ['izin', 'excused'])->count(),
+            'sakit' => $rows->where('status', 'sakit')->count(),
+            'total' => $rows->count(),
+        ];
+
+        $pdf = Pdf::loadView('attendance.pdf', [
+            'rows' => $rows,
+            'campusName' => AppSetting::getValue('campus_name'),
+            'periodLabel' => $filterState['period_label'],
+            'selectedClass' => $filterState['class_name'],
+            'selectedSchedule' => $selectedSchedule,
+            'selectedStatus' => $filterState['status'],
+            'summary' => $summary,
+            'generatedAt' => now()->translatedFormat('d F Y H:i').' WIB',
+        ])->setPaper('a4', 'landscape');
+
+        return $pdf->download('laporan-absensi-'.$filterState['file_slug'].'.pdf');
     }
 
     // ==============================================================
-    // API PERANGKAT IOT (ESP32 + MFRC522)
+    // API PERANGKAT IOT (ESP32 + MFRC522) — BERBASIS JADWAL OFFLINE
     // ==============================================================
 
     public function deviceStatus(Request $request): JsonResponse
@@ -321,8 +325,7 @@ class AttendanceController extends Controller
             ], 422);
         }
 
-        // Jika admin mengaktifkan mode daftar kartu dari halaman web (tanpa tombol fisik),
-        // tap kartu berikutnya langsung menautkan UID ke mahasiswa yang menunggu.
+        // Mode daftar kartu tanpa tombol fisik tetap diprioritaskan.
         if ($pending = $this->activePendingEnrollment()) {
             $pendingStudent = Student::find($pending['student_id']);
             if ($pendingStudent && $pendingStudent->is_active) {
@@ -349,28 +352,70 @@ class AttendanceController extends Controller
                 'nfc_uid' => $nfcUid,
                 'message' => 'Kartu NFC belum terdaftar.',
                 'line1' => 'TIDAK TERDAFTAR',
-                'line2' => $this->lcdText($nfcUid),
+                'line2' => 'Cek admin',
             ], 404);
         }
 
-        $now = now();
+        $now = CarbonImmutable::instance(now());
+        $openEarlyMinutes = AppSetting::getInt('schedule_open_early_minutes', 20);
+        $lateMinutes = AppSetting::getInt('schedule_late_minutes', 15);
+        $checkoutEarlyMinutes = AppSetting::getInt('schedule_checkout_early_minutes', 20);
+        $checkoutGraceMinutes = AppSetting::getInt('schedule_checkout_grace_minutes', 30);
+        $cooldownSeconds = AppSetting::getInt('schedule_cooldown_seconds', 60);
+
+        $schedule = $this->findActiveScheduleFor($student, $now, $openEarlyMinutes, $checkoutGraceMinutes);
+
+        if (! $schedule) {
+            NfcLog::create([
+                'student_id' => $student->id,
+                'nfc_uid' => $nfcUid,
+                'event_type' => 'no_schedule',
+                'result' => 'ignored',
+                'device_id' => $deviceId,
+                'message' => "Tidak ada jadwal aktif untuk kelas {$student->class_name} saat ini.",
+            ]);
+
+            return response()->json([
+                'event' => 'no_schedule',
+                'status' => 'no_schedule',
+                'student_number' => $student->student_number,
+                'name' => $student->name,
+                'time' => $now->format('H:i'),
+                'message' => 'Tidak ada jadwal kuliah aktif saat ini.',
+                'line1' => 'TIDAK ADA JADWAL',
+                'line2' => 'Cek jam kuliah',
+            ], 409);
+        }
+
+        $scheduleStart = CarbonImmutable::parse($now->toDateString().' '.$schedule->start_time, config('app.timezone'));
+        $scheduleEnd = CarbonImmutable::parse($now->toDateString().' '.$schedule->end_time, config('app.timezone'));
+        $courseCode = strtoupper($schedule->course_code);
+
         $attendance = Attendance::firstOrNew([
             'student_id' => $student->id,
+            'schedule_id' => $schedule->id,
             'attendance_date' => $now->toDateString(),
         ]);
 
-        // Tap pertama hari ini (atau menimpa baris alpha hasil generate sebelum hadir)
+        // Belum check-in pada jadwal ini -> Check-in otomatis
         if (! $attendance->check_in) {
-            $startTime = User::query()->whereNotNull('attendance_start')->value('attendance_start') ?: '07:30';
-            $status = $now->format('H:i') > $startTime ? 'late' : 'present';
+            $lateDeadline = $scheduleStart->addMinutes($lateMinutes);
+            $status = $now->lte($lateDeadline) ? 'hadir' : 'terlambat';
+
             $attendance->check_in = $now->format('H:i:s');
             $attendance->status = $status;
             $attendance->source = 'nfc';
+            $attendance->room = $schedule->room;
+            $attendance->device_id = $deviceId;
             $attendance->save();
 
-            $message = $status === 'late' ? 'Absen masuk berhasil (terlambat)' : 'Absen masuk berhasil';
+            $message = $status === 'terlambat'
+                ? "Absen masuk {$courseCode} berhasil (terlambat)."
+                : "Absen masuk {$courseCode} berhasil.";
+
             NfcLog::create([
                 'student_id' => $student->id,
+                'schedule_id' => $schedule->id,
                 'nfc_uid' => $nfcUid,
                 'event_type' => 'attendance_check_in',
                 'result' => 'success',
@@ -378,49 +423,59 @@ class AttendanceController extends Controller
                 'message' => $message,
             ]);
 
+            $line1 = $status === 'terlambat'
+                ? "TERLAMBAT {$courseCode}"
+                : "{$courseCode} CHECK-IN";
+
             return response()->json([
                 'event' => 'attendance_check_in',
                 'status' => $status,
                 'student_number' => $student->student_number,
                 'name' => $student->name,
+                'course_code' => $courseCode,
+                'course_name' => $schedule->course_name,
                 'time' => $now->format('H:i'),
                 'message' => $message,
-                'line1' => ($status === 'late' ? 'TERLAMBAT ' : 'HADIR ').$now->format('H:i'),
+                'line1' => $this->lcdText($line1),
                 'line2' => $this->lcdText($student->name),
             ], 200);
         }
 
-        // Sudah check-in dan check-out pada hari yang sama
+        // Sudah check-in & check-out pada jadwal ini
         if ($attendance->check_out) {
             NfcLog::create([
                 'student_id' => $student->id,
+                'schedule_id' => $schedule->id,
                 'nfc_uid' => $nfcUid,
                 'event_type' => 'attendance_duplicate',
                 'result' => 'ignored',
                 'device_id' => $deviceId,
-                'message' => 'Mahasiswa sudah check-in dan check-out hari ini.',
+                'message' => "Mahasiswa sudah check-in dan check-out pada {$courseCode}.",
             ]);
 
             return response()->json([
                 'event' => 'already_completed',
+                'status' => $attendance->status,
                 'student_number' => $student->student_number,
                 'name' => $student->name,
-                'message' => 'Anda sudah check-in dan check-out hari ini.',
+                'course_code' => $courseCode,
+                'time' => $now->format('H:i'),
+                'message' => "Anda sudah check-in dan check-out untuk {$courseCode}.",
                 'line1' => 'SUDAH ABSEN',
                 'line2' => $this->lcdText($student->name),
             ], 409);
         }
 
-        // Anti double-tap cooldown sebelum mengizinkan check-out
-        $cooldownSeconds = max(0, (int) config('services.nfc.scan_cooldown_seconds', 60));
+        // Anti double-tap cooldown
         if ($cooldownSeconds > 0) {
             $checkInAt = CarbonImmutable::parse($now->toDateString().' '.$attendance->check_in, config('app.timezone'));
-            $elapsed = $checkInAt->diffInSeconds(CarbonImmutable::instance($now), false);
+            $elapsed = $checkInAt->diffInSeconds($now, false);
 
             if ($elapsed >= 0 && $elapsed < $cooldownSeconds) {
                 $remaining = max(1, (int) ceil($cooldownSeconds - $elapsed));
                 NfcLog::create([
                     'student_id' => $student->id,
+                    'schedule_id' => $schedule->id,
                     'nfc_uid' => $nfcUid,
                     'event_type' => 'attendance_cooldown',
                     'result' => 'ignored',
@@ -430,28 +485,58 @@ class AttendanceController extends Controller
 
                 return response()->json([
                     'event' => 'cooldown',
+                    'status' => $attendance->status,
                     'student_number' => $student->student_number,
                     'name' => $student->name,
                     'retry_after' => $remaining,
                     'message' => "Baru saja check-in, tunggu {$remaining} detik sebelum check-out.",
                     'line1' => 'TUNGGU SEBENTAR',
-                    'line2' => "Sisa {$remaining} detik",
+                    'line2' => $this->lcdText("Sisa {$remaining} dtk"),
                 ], 429);
             }
         }
 
-        // Tap kedua setelah cooldown -> Check-out otomatis
+        // Cek jendela waktu check-out (mulai end_time - checkout_early_minutes)
+        $checkoutOpensAt = $scheduleEnd->subMinutes($checkoutEarlyMinutes);
+        if ($now->lt($checkoutOpensAt)) {
+            $openLabel = $checkoutOpensAt->format('H:i');
+            NfcLog::create([
+                'student_id' => $student->id,
+                'schedule_id' => $schedule->id,
+                'nfc_uid' => $nfcUid,
+                'event_type' => 'attendance_checkout_too_early',
+                'result' => 'ignored',
+                'device_id' => $deviceId,
+                'message' => "Check-out {$courseCode} baru dibuka pukul {$openLabel}.",
+            ]);
+
+            return response()->json([
+                'event' => 'too_early_checkout',
+                'status' => $attendance->status,
+                'student_number' => $student->student_number,
+                'name' => $student->name,
+                'course_code' => $courseCode,
+                'checkout_opens_at' => $openLabel,
+                'message' => "Check-out {$courseCode} baru dibuka pukul {$openLabel}.",
+                'line1' => 'BLM WKT PULANG',
+                'line2' => $this->lcdText("Mulai {$openLabel}"),
+            ], 409);
+        }
+
+        // Check-out otomatis
         $attendance->check_out = $now->format('H:i:s');
         $attendance->source = 'nfc';
+        $attendance->device_id = $deviceId ?: $attendance->device_id;
         $attendance->save();
 
         NfcLog::create([
             'student_id' => $student->id,
+            'schedule_id' => $schedule->id,
             'nfc_uid' => $nfcUid,
             'event_type' => 'attendance_check_out',
             'result' => 'success',
             'device_id' => $deviceId,
-            'message' => 'Absen pulang berhasil.',
+            'message' => "Absen pulang {$courseCode} berhasil.",
         ]);
 
         return response()->json([
@@ -459,9 +544,11 @@ class AttendanceController extends Controller
             'status' => $attendance->status,
             'student_number' => $student->student_number,
             'name' => $student->name,
+            'course_code' => $courseCode,
+            'course_name' => $schedule->course_name,
             'time' => $now->format('H:i'),
-            'message' => 'Absen pulang berhasil.',
-            'line1' => 'PULANG '.$now->format('H:i'),
+            'message' => "Absen pulang {$courseCode} berhasil.",
+            'line1' => $this->lcdText("{$courseCode} CHECK-OUT"),
             'line2' => $this->lcdText($student->name),
         ], 200);
     }
@@ -515,6 +602,113 @@ class AttendanceController extends Controller
         $clearPending = $pending !== null && (int) $pending['student_id'] === $student->id;
 
         return $this->linkCardToStudent($student, $nfcUid, $deviceId, $clearPending);
+    }
+
+    private function findActiveScheduleFor(
+        Student $student,
+        CarbonImmutable $now,
+        int $openEarlyMinutes,
+        int $checkoutGraceMinutes,
+    ): ?Schedule {
+        $candidates = Schedule::query()
+            ->where('day_of_week', $now->dayOfWeekIso)
+            ->where('class_name', $student->class_name)
+            ->where('is_active', true)
+            ->get();
+
+        $matched = [];
+        foreach ($candidates as $schedule) {
+            $start = CarbonImmutable::parse($now->toDateString().' '.$schedule->start_time, config('app.timezone'));
+            $end = CarbonImmutable::parse($now->toDateString().' '.$schedule->end_time, config('app.timezone'));
+            $windowStart = $start->subMinutes($openEarlyMinutes);
+            $windowEnd = $end->addMinutes($checkoutGraceMinutes);
+
+            if ($now->betweenIncluded($windowStart, $windowEnd)) {
+                $matched[] = [
+                    'schedule' => $schedule,
+                    'distance' => abs($now->diffInSeconds($start, false)),
+                ];
+            }
+        }
+
+        if ($matched === []) {
+            return null;
+        }
+
+        usort($matched, fn (array $a, array $b) => $a['distance'] <=> $b['distance']);
+
+        return $matched[0]['schedule'];
+    }
+
+    private function parseAttendanceFilters(Request $request): array
+    {
+        $validated = $request->validate([
+            'mode' => ['nullable', 'in:daily,weekly,monthly'],
+            'date' => ['nullable', 'date_format:Y-m-d'],
+            'week' => ['nullable', 'regex:/^\d{4}-W\d{2}$/'],
+            'month' => ['nullable', 'date_format:Y-m'],
+            'class_name' => ['nullable', Rule::in(config('academic.class_options'))],
+            'schedule_id' => ['nullable', 'integer', 'exists:schedules,id'],
+            'status' => ['nullable', 'in:hadir,terlambat,alpha,izin,sakit'],
+        ]);
+
+        $mode = $validated['mode'] ?? 'daily';
+        $today = CarbonImmutable::today();
+        $date = $validated['date'] ?? $today->toDateString();
+        $week = $validated['week'] ?? $today->format('o-\WW');
+        $month = $validated['month'] ?? $today->format('Y-m');
+
+        if ($mode === 'weekly') {
+            [$isoYear, $isoWeek] = array_map('intval', explode('-W', $week));
+            $start = CarbonImmutable::now()->setISODate($isoYear, $isoWeek)->startOfWeek();
+            $end = $start->endOfWeek();
+            $label = 'Minggu '.$start->translatedFormat('d M').' – '.$end->translatedFormat('d M Y');
+            $slug = 'minggu-'.$week;
+        } elseif ($mode === 'monthly') {
+            $start = CarbonImmutable::createFromFormat('!Y-m', $month)->startOfMonth();
+            $end = $start->endOfMonth();
+            $label = 'Bulan '.$start->translatedFormat('F Y');
+            $slug = 'bulan-'.$month;
+        } else {
+            $mode = 'daily';
+            $start = CarbonImmutable::createFromFormat('!Y-m-d', $date)->startOfDay();
+            $end = $start->endOfDay();
+            $label = $start->translatedFormat('l, d F Y');
+            $slug = $date;
+        }
+
+        return [
+            'mode' => $mode,
+            'date' => $date,
+            'week' => $week,
+            'month' => $month,
+            'start_date' => $start->toDateString(),
+            'end_date' => $end->toDateString(),
+            'period_label' => $label,
+            'file_slug' => $slug,
+            'class_name' => $validated['class_name'] ?? null,
+            'schedule_id' => isset($validated['schedule_id']) ? (int) $validated['schedule_id'] : null,
+            'status' => $validated['status'] ?? null,
+        ];
+    }
+
+    private function buildAttendanceQuery(array $filters): Builder
+    {
+        return Attendance::with(['student', 'schedule'])
+            ->join('students', 'attendances.student_id', '=', 'students.id')
+            ->whereBetween('attendances.attendance_date', [$filters['start_date'], $filters['end_date']])
+            ->when($filters['class_name'], fn (Builder $q) => $q->where('students.class_name', $filters['class_name']))
+            ->when($filters['schedule_id'], fn (Builder $q) => $q->where('attendances.schedule_id', $filters['schedule_id']))
+            ->when($filters['status'], function (Builder $q) use ($filters): void {
+                $statusMap = [
+                    'hadir' => ['hadir', 'present'],
+                    'terlambat' => ['terlambat', 'late'],
+                    'alpha' => ['alpha', 'absent'],
+                    'izin' => ['izin', 'excused'],
+                    'sakit' => ['sakit'],
+                ];
+                $q->whereIn('attendances.status', $statusMap[$filters['status']] ?? [$filters['status']]);
+            });
     }
 
     private function linkCardToStudent(Student $student, string $nfcUid, ?string $deviceId, bool $clearPending): JsonResponse
@@ -626,16 +820,6 @@ class AttendanceController extends Controller
         $clean = trim((string) preg_replace('/[^\x20-\x7E]/', '', $text));
 
         return substr($clean, 0, 16);
-    }
-
-    private function availableYears(): array
-    {
-        $oldestDate = Attendance::min('attendance_date');
-        $newestDate = Attendance::max('attendance_date');
-        $oldestYear = $oldestDate ? CarbonImmutable::parse($oldestDate)->year : now()->year;
-        $newestYear = $newestDate ? CarbonImmutable::parse($newestDate)->year : now()->year;
-
-        return range(max(now()->year, $newestYear), min(now()->year, $oldestYear));
     }
 
     private function classOrderSql(): string

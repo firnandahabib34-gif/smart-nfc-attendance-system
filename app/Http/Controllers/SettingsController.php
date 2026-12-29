@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AppSetting;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
@@ -10,25 +11,24 @@ class SettingsController extends Controller
 {
     public function index(): View
     {
-        $settings = collect(request()->user()->only([
-            'campus_name',
-            'attendance_start',
-            'attendance_end',
-        ]));
-
-        return view('settings.index', compact('settings'));
+        return view('settings.index', [
+            'settings' => AppSetting::scheduleConfig(),
+        ]);
     }
 
     public function update(Request $request): RedirectResponse
     {
         $validated = $request->validate([
             'campus_name' => ['required', 'string', 'max:120'],
-            'attendance_start' => ['required', 'date_format:H:i'],
-            'attendance_end' => ['required', 'date_format:H:i', 'after:attendance_start'],
+            'schedule_open_early_minutes' => ['required', 'integer', 'between:0,120'],
+            'schedule_late_minutes' => ['required', 'integer', 'between:0,120'],
+            'schedule_checkout_early_minutes' => ['required', 'integer', 'between:0,120'],
+            'schedule_checkout_grace_minutes' => ['required', 'integer', 'between:0,180'],
+            'schedule_cooldown_seconds' => ['required', 'integer', 'between:0,600'],
         ]);
 
-        $request->user()->update($validated);
+        AppSetting::setMany($validated);
 
-        return back()->with('success', 'Pengaturan berhasil disimpan.');
+        return back()->with('success', 'Pengaturan jadwal absensi berhasil disimpan.');
     }
 }

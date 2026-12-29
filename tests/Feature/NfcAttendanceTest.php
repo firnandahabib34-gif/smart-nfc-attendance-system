@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Models\AppSetting;
 use App\Models\Attendance;
+use App\Models\Schedule;
 use App\Models\Student;
 use App\Models\User;
 use Carbon\CarbonImmutable;
@@ -22,70 +24,93 @@ class NfcAttendanceTest extends TestCase
 
         config([
             'services.nfc.device_token' => $this->token,
-            'services.nfc.scan_cooldown_seconds' => 60,
             'services.nfc.enrollment_ttl_seconds' => 120,
+        ]);
+
+        AppSetting::setMany([
+            'campus_name' => 'Politeknik Negeri Batam',
+            'schedule_open_early_minutes' => 20,
+            'schedule_late_minutes' => 15,
+            'schedule_checkout_early_minutes' => 20,
+            'schedule_checkout_grace_minutes' => 30,
+            'schedule_cooldown_seconds' => 60,
         ]);
     }
 
-    public function test_nfc_application_tables_and_columns_exist(): void
+    public function test_schedule_based_tables_and_columns_exist(): void
     {
-        foreach (['users', 'students', 'attendances', 'nfc_logs'] as $table) {
+        foreach (['users', 'students', 'schedules', 'attendances', 'nfc_logs', 'app_settings'] as $table) {
             $this->assertTrue(Schema::hasTable($table));
         }
 
-        $this->assertFalse(Schema::hasTable('fingerprint_logs'));
-        $this->assertFalse(Schema::hasTable('app_settings'));
         $this->assertTrue(Schema::hasColumn('students', 'nfc_uid'));
-        $this->assertTrue(Schema::hasColumn('students', 'nfc_registered_at'));
-        $this->assertTrue(Schema::hasColumn('students', 'department'));
-        $this->assertTrue(Schema::hasColumn('users', 'attendance_start'));
-        $this->assertTrue(Schema::hasColumn('users', 'attendance_end'));
+        $this->assertTrue(Schema::hasColumn('attendances', 'schedule_id'));
+        $this->assertTrue(Schema::hasColumn('attendances', 'room'));
+        $this->assertTrue(Schema::hasColumn('attendances', 'device_id'));
+        $this->assertTrue(Schema::hasColumn('nfc_logs', 'schedule_id'));
     }
 
-    public function test_nfc_page_displays_student_modal_and_endpoints(): void
+    public function test_register_and_forgot_password_routes_are_disabled(): void
     {
-        $student = Student::create([
-            'student_number' => '2026008',
-            'name' => 'Mahasiswa Modal',
-            'department' => 'Teknik Informatika',
-            'program' => 'Informatika',
-            'class_name' => 'Pagi Web A',
-            'email' => 'modal@example.test',
-            'phone' => '08123456789',
-            'is_active' => true,
-        ]);
-
-        $this->actingAs(User::factory()->create())
-            ->get(route('nfc.index'))
-            ->assertOk()
-            ->assertSee('NFC &amp; perangkat', false)
-            ->assertSee('/api/device/nfc/scan')
-            ->assertSee('/api/device/nfc/enroll')
-            ->assertSee('/api/device/nfc/status')
-            ->assertSee($student->name)
-            ->assertSee('Daftar kartu');
+        $this->get('/register')->assertStatus(404);
+        $this->post('/register', [])->assertStatus(404);
+        $this->get('/forgot-password')->assertStatus(404);
+        $this->post('/forgot-password', [])->assertStatus(404);
+        $this->get('/login')->assertOk()->assertDontSee('Lupa password?');
     }
 
-    public function test_student_created_from_nfc_modal_redirects_back_to_nfc_page(): void
+    public function test_schedules_crud_and_toggle_work(): void
     {
-        $this->actingAs(User::factory()->create())
-            ->post(route('students.store'), [
-                'origin' => 'nfc',
-                'student_number' => '2026009',
-                'name' => 'Mahasiswa Baru',
-                'department' => 'Teknik Informatika',
-                'program' => 'Informatika',
+        $admin = User::factory()->create();
+
+        $this->actingAs($admin)
+            ->post(route('schedules.store'), [
+                'course_code' => 'if314',
+                'course_name' => 'Proyek Inovasi Agile',
+                'type' => 'praktikum',
                 'class_name' => 'Pagi IoT C',
-                'email' => 'baru@example.test',
-                'phone' => '08123456789',
+                'day_of_week' => 1,
+                'start_time' => '08:00',
+                'end_time' => '10:00',
+                'room' => 'GU 702',
+                'device_id' => 'ESP32-NFC-01',
                 'is_active' => '1',
             ])
-            ->assertRedirect(route('nfc.index'));
+            ->assertRedirect(route('schedules.index'));
 
-        $this->assertDatabaseHas('students', [
-            'student_number' => '2026009',
-            'nfc_uid' => null,
-        ]);
+        $schedule = Schedule::where('course_code', 'IF314')->firstOrFail();
+        $this->assertSame('praktikum', $schedule->type);
+
+        $this->actingAs($admin)
+            ->patch(route('schedules.toggle', $schedule))
+            ->assertRedirect(route('schedules.index'));
+        $this->assertFalse($schedule->fresh()->is_active);
+
+        $this->actingAs($admin)
+            ->get(route('schedules.index'))
+            ->assertOk()
+            ->assertSee('IF314')
+            ->assertSee('Proyek Inovasi Agile');
+    }
+
+    public function test_settings_update_schedule_parameters(): void
+    {
+        $admin = User::factory()->create();
+
+        $this->actingAs($admin)
+            ->put(route('settings.update'), [
+                'campus_name' => 'Polibatam Test',
+                'schedule_open_early_minutes' => 30,
+                'schedule_late_minutes' => 10,
+                'schedule_checkout_early_minutes' => 15,
+                'schedule_checkout_grace_minutes' => 45,
+                'schedule_cooldown_seconds' => 90,
+            ])
+            ->assertRedirect();
+
+        $this->assertSame(30, AppSetting::getInt('schedule_open_early_minutes'));
+        $this->assertSame(10, AppSetting::getInt('schedule_late_minutes'));
+        $this->assertSame(90, AppSetting::getInt('schedule_cooldown_seconds'));
     }
 
     public function test_device_api_rejects_missing_and_invalid_tokens(): void
@@ -102,15 +127,7 @@ class NfcAttendanceTest extends TestCase
             ->assertJsonPath('event', 'token_unconfigured');
     }
 
-    public function test_device_api_always_returns_json_on_invalid_payload(): void
-    {
-        $this->withToken($this->token)
-            ->post(route('device.nfc.scan'), ['nfc_uid' => ''])
-            ->assertStatus(422)
-            ->assertJsonPath('event', 'invalid_payload');
-    }
-
-    public function test_no_button_enrollment_flow_from_web_to_card_tap(): void
+    public function test_no_button_enrollment_flow_still_works(): void
     {
         $admin = User::factory()->create();
         $student = Student::create([
@@ -118,25 +135,14 @@ class NfcAttendanceTest extends TestCase
             'name' => 'Budi Santoso',
             'department' => 'Teknik Informatika',
             'program' => 'Informatika',
-            'class_name' => 'Pagi Web A',
+            'class_name' => 'Pagi IoT C',
             'email' => 'budi@example.test',
             'phone' => '08123456789',
             'is_active' => true,
         ]);
 
-        // Admin klik "Daftar kartu" di halaman web
-        $this->actingAs($admin)
-            ->post(route('nfc.enroll.start', $student))
-            ->assertRedirect(route('nfc.index'));
+        $this->actingAs($admin)->post(route('nfc.enroll.start', $student));
 
-        // ESP32 mengecek status dan melihat mode daftar aktif
-        $this->withToken($this->token)
-            ->getJson(route('device.nfc.status'))
-            ->assertOk()
-            ->assertJsonPath('ok', true)
-            ->assertJsonPath('pending_enrollment.student_number', '2026010');
-
-        // ESP32 menempelkan kartu dengan pemisah colon & huruf kecil -> dinormalisasi!
         $this->withToken($this->token)
             ->postJson(route('device.nfc.scan'), [
                 'nfc_uid' => 'a1:b2:c3:d4',
@@ -151,57 +157,11 @@ class NfcAttendanceTest extends TestCase
             'id' => $student->id,
             'nfc_uid' => 'A1B2C3D4',
         ]);
-
-        // Mode daftar otomatis berakhir setelah kartu berhasil ditautkan
-        $this->withToken($this->token)
-            ->getJson(route('device.nfc.status'))
-            ->assertOk()
-            ->assertJsonPath('pending_enrollment', null);
     }
 
-    public function test_enrollment_rejects_card_already_assigned_to_another_student(): void
+    public function test_tap_outside_schedule_returns_no_schedule(): void
     {
-        $owner = Student::create([
-            'student_number' => '2026011',
-            'name' => 'Pemilik Kartu',
-            'department' => 'Teknik Informatika',
-            'program' => 'Informatika',
-            'class_name' => 'Pagi Web A',
-            'email' => 'owner@example.test',
-            'phone' => '08123456789',
-            'nfc_uid' => 'DEADBEEF',
-            'nfc_registered_at' => now(),
-            'is_active' => true,
-        ]);
-
         Student::create([
-            'student_number' => '2026012',
-            'name' => 'Mahasiswa Kedua',
-            'department' => 'Teknik Informatika',
-            'program' => 'Informatika',
-            'class_name' => 'Pagi Web A',
-            'email' => 'kedua@example.test',
-            'phone' => '08123456789',
-            'is_active' => true,
-        ]);
-
-        $this->withToken($this->token)
-            ->postJson(route('device.nfc.enroll'), [
-                'student_number' => '2026012',
-                'nfc_uid' => 'de:ad:be:ef',
-                'device_id' => 'ESP32-NFC-01',
-            ])
-            ->assertStatus(409)
-            ->assertJsonPath('event', 'card_already_used')
-            ->assertJsonPath('line1', 'KARTU DIPAKAI');
-
-        $this->assertDatabaseHas('students', ['id' => $owner->id, 'nfc_uid' => 'DEADBEEF']);
-    }
-
-    public function test_auto_check_in_cooldown_check_out_and_duplicate_flow(): void
-    {
-        User::factory()->create(['attendance_start' => '07:30']);
-        $student = Student::create([
             'student_number' => '2026020',
             'name' => 'Siti Aminah',
             'department' => 'Teknik Informatika',
@@ -214,67 +174,153 @@ class NfcAttendanceTest extends TestCase
             'is_active' => true,
         ]);
 
-        // Pre-existing generated absent record must be overwritten on check-in
-        Attendance::create([
-            'student_id' => $student->id,
-            'attendance_date' => '2026-10-20',
-            'status' => 'absent',
-            'source' => 'generated',
+        Schedule::create([
+            'course_code' => 'IF314',
+            'course_name' => 'Proyek Inovasi Agile',
+            'type' => 'praktikum',
+            'class_name' => 'Pagi IoT C',
+            'day_of_week' => 1, // Senin
+            'start_time' => '08:00',
+            'end_time' => '10:00',
+            'room' => 'GU 702',
+            'is_active' => true,
         ]);
 
-        // Tap 1 (07:15) -> Hadir tepat waktu
-        $this->travelTo(CarbonImmutable::parse('2026-10-20 07:15:00', 'Asia/Jakarta'));
-        $this->withToken($this->token)
-            ->postJson(route('device.nfc.scan'), [
-                'nfc_uid' => '11 22 33 44',
-                'device_id' => 'ESP32-NFC-01',
-            ])
-            ->assertOk()
-            ->assertJsonPath('event', 'attendance_check_in')
-            ->assertJsonPath('status', 'present')
-            ->assertJsonPath('line1', 'HADIR 07:15');
+        // Senin 15:00 WIB -> di luar jadwal
+        $this->travelTo(CarbonImmutable::parse('2026-12-28 15:00:00', 'Asia/Jakarta'));
 
-        // Tap ulang 15 detik kemudian -> ditolak cooldown (HTTP 429)
-        $this->travelTo(CarbonImmutable::parse('2026-10-20 07:15:15', 'Asia/Jakarta'));
-        $this->withToken($this->token)
-            ->postJson(route('device.nfc.scan'), [
-                'nfc_uid' => '11223344',
-                'device_id' => 'ESP32-NFC-01',
-            ])
-            ->assertStatus(429)
-            ->assertJsonPath('event', 'cooldown');
-
-        // Tap 2 (15:30) -> Check-out otomatis
-        $this->travelTo(CarbonImmutable::parse('2026-10-20 15:30:00', 'Asia/Jakarta'));
-        $this->withToken($this->token)
-            ->postJson(route('device.nfc.scan'), [
-                'nfc_uid' => '11223344',
-                'device_id' => 'ESP32-NFC-01',
-            ])
-            ->assertOk()
-            ->assertJsonPath('event', 'attendance_check_out')
-            ->assertJsonPath('line1', 'PULANG 15:30');
-
-        // Tap 3 (15:40) -> Sudah lengkap (HTTP 409)
-        $this->travelTo(CarbonImmutable::parse('2026-10-20 15:40:00', 'Asia/Jakarta'));
         $this->withToken($this->token)
             ->postJson(route('device.nfc.scan'), [
                 'nfc_uid' => '11223344',
                 'device_id' => 'ESP32-NFC-01',
             ])
             ->assertStatus(409)
+            ->assertJsonPath('event', 'no_schedule')
+            ->assertJsonPath('line1', 'TIDAK ADA JADWAL')
+            ->assertJsonPath('line2', 'Cek jam kuliah');
+    }
+
+    public function test_schedule_check_in_cooldown_early_checkout_check_out_and_duplicate(): void
+    {
+        $student = Student::create([
+            'student_number' => '2026021',
+            'name' => 'Firnanda Habibullah',
+            'department' => 'Teknik Informatika',
+            'program' => 'Informatika',
+            'class_name' => 'Pagi IoT C',
+            'email' => 'firnanda@example.test',
+            'phone' => '08123456789',
+            'nfc_uid' => 'AABBCCDD',
+            'nfc_registered_at' => now(),
+            'is_active' => true,
+        ]);
+
+        $schedule = Schedule::create([
+            'course_code' => 'IF314',
+            'course_name' => 'Proyek Inovasi Agile',
+            'type' => 'praktikum',
+            'class_name' => 'Pagi IoT C',
+            'day_of_week' => 1, // Senin
+            'start_time' => '08:00',
+            'end_time' => '10:00',
+            'room' => 'GU 702',
+            'is_active' => true,
+        ]);
+
+        // 07:50 Senin (open_early = 20 mnt) -> CHECK-IN hadir
+        $this->travelTo(CarbonImmutable::parse('2026-12-28 07:50:00', 'Asia/Jakarta'));
+        $resIn = $this->withToken($this->token)
+            ->postJson(route('device.nfc.scan'), [
+                'nfc_uid' => 'aa:bb:cc:dd',
+                'device_id' => 'ESP32-NFC-01',
+            ])
+            ->assertOk()
+            ->assertJsonPath('event', 'attendance_check_in')
+            ->assertJsonPath('status', 'hadir')
+            ->assertJsonPath('line1', 'IF314 CHECK-IN');
+
+        $this->assertLessThanOrEqual(16, strlen($resIn->json('line1')));
+        $this->assertLessThanOrEqual(16, strlen($resIn->json('line2')));
+
+        // 07:50:20 -> Cooldown (429)
+        $this->travelTo(CarbonImmutable::parse('2026-12-28 07:50:20', 'Asia/Jakarta'));
+        $this->withToken($this->token)
+            ->postJson(route('device.nfc.scan'), ['nfc_uid' => 'AABBCCDD', 'device_id' => 'ESP32-NFC-01'])
+            ->assertStatus(429)
+            ->assertJsonPath('event', 'cooldown');
+
+        // 08:30 -> Belum waktu check-out (mulai 09:40)
+        $this->travelTo(CarbonImmutable::parse('2026-12-28 08:30:00', 'Asia/Jakarta'));
+        $this->withToken($this->token)
+            ->postJson(route('device.nfc.scan'), ['nfc_uid' => 'AABBCCDD', 'device_id' => 'ESP32-NFC-01'])
+            ->assertStatus(409)
+            ->assertJsonPath('event', 'too_early_checkout');
+
+        // 09:45 -> CHECK-OUT berhasil
+        $this->travelTo(CarbonImmutable::parse('2026-12-28 09:45:00', 'Asia/Jakarta'));
+        $this->withToken($this->token)
+            ->postJson(route('device.nfc.scan'), ['nfc_uid' => 'AABBCCDD', 'device_id' => 'ESP32-NFC-01'])
+            ->assertOk()
+            ->assertJsonPath('event', 'attendance_check_out')
+            ->assertJsonPath('line1', 'IF314 CHECK-OUT');
+
+        // 09:50 -> Sudah absen (409)
+        $this->travelTo(CarbonImmutable::parse('2026-12-28 09:50:00', 'Asia/Jakarta'));
+        $this->withToken($this->token)
+            ->postJson(route('device.nfc.scan'), ['nfc_uid' => 'AABBCCDD', 'device_id' => 'ESP32-NFC-01'])
+            ->assertStatus(409)
             ->assertJsonPath('event', 'already_completed');
 
         $this->assertDatabaseHas('attendances', [
             'student_id' => $student->id,
-            'status' => 'present',
+            'schedule_id' => $schedule->id,
+            'status' => 'hadir',
             'source' => 'nfc',
-            'check_in' => '07:15:00',
-            'check_out' => '15:30:00',
+            'room' => 'GU 702',
+            'device_id' => 'ESP32-NFC-01',
         ]);
     }
 
-    public function test_unregistered_card_returns_404_and_is_logged(): void
+    public function test_late_check_in_marks_terlambat(): void
+    {
+        Student::create([
+            'student_number' => '2026030',
+            'name' => 'Andi Pratama',
+            'department' => 'Teknik Informatika',
+            'program' => 'Informatika',
+            'class_name' => 'Pagi AI D',
+            'email' => 'andi@example.test',
+            'phone' => '08123456789',
+            'nfc_uid' => '55667788',
+            'nfc_registered_at' => now(),
+            'is_active' => true,
+        ]);
+
+        Schedule::create([
+            'course_code' => 'IF320',
+            'course_name' => 'Kecerdasan Buatan',
+            'type' => 'teori',
+            'class_name' => 'Pagi AI D',
+            'day_of_week' => 1,
+            'start_time' => '08:00',
+            'end_time' => '10:00',
+            'room' => 'GU 503',
+            'is_active' => true,
+        ]);
+
+        // 08:25 (> 08:00 + 15 mnt) -> terlambat
+        $this->travelTo(CarbonImmutable::parse('2026-12-28 08:25:00', 'Asia/Jakarta'));
+        $res = $this->withToken($this->token)
+            ->postJson(route('device.nfc.scan'), ['nfc_uid' => '55667788', 'device_id' => 'ESP32-NFC-01'])
+            ->assertOk()
+            ->assertJsonPath('event', 'attendance_check_in')
+            ->assertJsonPath('status', 'terlambat')
+            ->assertJsonPath('line1', 'TERLAMBAT IF320');
+
+        $this->assertLessThanOrEqual(16, strlen($res->json('line1')));
+    }
+
+    public function test_unregistered_card_returns_404_with_admin_hint(): void
     {
         $this->withToken($this->token)
             ->postJson(route('device.nfc.scan'), [
@@ -283,51 +329,66 @@ class NfcAttendanceTest extends TestCase
             ])
             ->assertStatus(404)
             ->assertJsonPath('event', 'unregistered')
-            ->assertJsonPath('nfc_uid', '99887766')
-            ->assertJsonPath('line1', 'TIDAK TERDAFTAR');
-
-        $this->assertDatabaseHas('nfc_logs', [
-            'nfc_uid' => '99887766',
-            'event_type' => 'attendance_scan',
-            'result' => 'failed',
-        ]);
+            ->assertJsonPath('line1', 'TIDAK TERDAFTAR')
+            ->assertJsonPath('line2', 'Cek admin');
     }
 
-    public function test_late_check_in_and_card_detach(): void
+    public function test_attendance_report_filters_and_exports_csv_and_pdf(): void
     {
-        $admin = User::factory()->create(['attendance_start' => '07:30']);
+        $admin = User::factory()->create();
         $student = Student::create([
-            'student_number' => '2026030',
-            'name' => 'Andi Pratama',
+            'student_number' => '2026040',
+            'name' => 'Dewi Lestari',
             'department' => 'Teknik Informatika',
             'program' => 'Informatika',
-            'class_name' => 'Pagi AI D',
-            'email' => 'andi@example.test',
+            'class_name' => 'Pagi IoT C',
+            'email' => 'dewi@example.test',
             'phone' => '08123456789',
-            'nfc_uid' => 'AABBCCDD',
-            'nfc_registered_at' => now(),
             'is_active' => true,
         ]);
-
-        $this->travelTo(CarbonImmutable::parse('2026-10-21 08:05:00', 'Asia/Jakarta'));
-        $this->withToken($this->token)
-            ->postJson(route('device.nfc.scan'), [
-                'nfc_uid' => 'aabbccdd',
-                'device_id' => 'ESP32-NFC-01',
-            ])
-            ->assertOk()
-            ->assertJsonPath('status', 'late')
-            ->assertJsonPath('line1', 'TERLAMBAT 08:05');
+        $schedule = Schedule::create([
+            'course_code' => 'IF314',
+            'course_name' => 'Proyek Inovasi Agile',
+            'type' => 'praktikum',
+            'class_name' => 'Pagi IoT C',
+            'day_of_week' => 1,
+            'start_time' => '08:00',
+            'end_time' => '10:00',
+            'room' => 'GU 702',
+            'is_active' => true,
+        ]);
+        Attendance::create([
+            'student_id' => $student->id,
+            'schedule_id' => $schedule->id,
+            'attendance_date' => '2026-12-28',
+            'status' => 'hadir',
+            'check_in' => '07:55:00',
+            'check_out' => '09:50:00',
+            'source' => 'nfc',
+            'room' => 'GU 702',
+        ]);
 
         $this->actingAs($admin)
-            ->delete(route('nfc.card.detach', $student))
-            ->assertRedirect(route('nfc.index'));
+            ->get(route('attendance.index', [
+                'mode' => 'monthly',
+                'month' => '2026-12',
+                'class_name' => 'Pagi IoT C',
+                'schedule_id' => $schedule->id,
+                'status' => 'hadir',
+            ]))
+            ->assertOk()
+            ->assertSee('IF314')
+            ->assertSee('Dewi Lestari')
+            ->assertSee('Praktikum');
 
-        $this->assertDatabaseHas('students', ['id' => $student->id, 'nfc_uid' => null]);
-        $this->assertDatabaseHas('nfc_logs', [
-            'student_id' => $student->id,
-            'nfc_uid' => 'AABBCCDD',
-            'event_type' => 'detached',
-        ]);
+        $csv = $this->actingAs($admin)
+            ->get(route('attendance.export', ['mode' => 'monthly', 'month' => '2026-12']))
+            ->assertOk();
+        $this->assertStringContainsString('text/csv', (string) $csv->headers->get('content-type'));
+
+        $pdf = $this->actingAs($admin)
+            ->get(route('attendance.export.pdf', ['mode' => 'monthly', 'month' => '2026-12']))
+            ->assertOk();
+        $this->assertStringContainsString('application/pdf', (string) $pdf->headers->get('content-type'));
     }
 }

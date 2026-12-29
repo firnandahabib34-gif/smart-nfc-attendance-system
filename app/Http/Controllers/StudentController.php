@@ -11,53 +11,29 @@ use Illuminate\View\View;
 
 class StudentController extends Controller
 {
+    public const DEFAULT_DEPARTMENT = 'Teknik Informatika';
+
+    public const DEFAULT_PROGRAM = 'Informatika';
+
     public function index(Request $request): View|JsonResponse
     {
         $filters = $request->validate([
             'q' => ['nullable', 'string', 'max:255'],
-            'department' => ['nullable', Rule::in(array_keys(config('academic.departments')))],
-            'program' => ['nullable', 'string', 'max:120'],
-            'class_name' => ['nullable', 'string', 'max:120'],
-            'status' => ['nullable', 'in:active,inactive'],
+            'class_name' => ['nullable', Rule::in(config('academic.class_options'))],
         ]);
-
-        $legacyPrograms = array_keys(array_filter(
-            config('academic.legacy_department_by_program'),
-            fn (string $department) => $department === ($filters['department'] ?? null),
-        ));
 
         $students = Student::query()
             ->when($request->filled('q'), function ($query) use ($filters) {
                 $term = $filters['q'];
                 $query->where(fn ($query) => $query
                     ->where('name', 'like', "%{$term}%")
-                    ->orWhere('student_number', 'like', "%{$term}%")
-                    ->orWhere('program', 'like', "%{$term}%")
-                    ->orWhere('department', 'like', "%{$term}%"));
+                    ->orWhere('student_number', 'like', "%{$term}%"));
             })
-            ->when(isset($filters['department']), function ($query) use ($filters, $legacyPrograms) {
-                $query->where(function ($query) use ($filters, $legacyPrograms) {
-                    $query->where('department', $filters['department']);
-
-                    if ($legacyPrograms !== []) {
-                        $query->orWhere(function ($query) use ($legacyPrograms) {
-                            $query->whereNull('department')->whereIn('program', $legacyPrograms);
-                        });
-                    }
-                });
-            })
-            ->when($request->filled('program'), fn ($query) => $query->where('program', $filters['program']))
             ->when($request->filled('class_name'), fn ($query) => $query->where('class_name', $filters['class_name']))
-            ->when($request->filled('status'), fn ($query) => $query->where('is_active', $filters['status'] === 'active'))
             ->orderBy('name')
             ->paginate(10)
             ->withQueryString();
 
-        $programsByDepartment = config('academic.departments');
-        $departments = array_keys($programsByDepartment);
-        $programs = isset($filters['department'])
-            ? collect($programsByDepartment[$filters['department']])
-            : collect($programsByDepartment)->flatten()->unique()->sort()->values();
         $classes = $this->classOptions();
 
         if ($request->expectsJson()) {
@@ -68,7 +44,12 @@ class StudentController extends Controller
             ]);
         }
 
-        return view('students.index', compact('students', 'departments', 'programs', 'programsByDepartment', 'classes'));
+        return view('students.index', [
+            'students' => $students,
+            'classes' => $classes,
+            'defaultDepartment' => self::DEFAULT_DEPARTMENT,
+            'defaultProgram' => self::DEFAULT_PROGRAM,
+        ]);
     }
 
     public function store(Request $request): RedirectResponse
@@ -102,19 +83,20 @@ class StudentController extends Controller
 
     private function validatedData(Request $request, ?Student $student = null): array
     {
-        $classOptions = $this->classOptions();
-        $programOptions = config('academic.departments.'.$request->input('department'), []);
-
-        return $request->validate([
+        $validated = $request->validate([
             'student_number' => ['required', 'string', 'max:50', Rule::unique('students')->ignore($student?->id)],
             'name' => ['required', 'string', 'max:255'],
-            'department' => ['required', Rule::in(array_keys(config('academic.departments')))],
             'email' => ['required', 'email', 'max:255'],
-            'program' => ['required', Rule::in($programOptions)],
-            'class_name' => ['required', Rule::in($classOptions)],
+            'class_name' => ['required', Rule::in($this->classOptions())],
             'phone' => ['required', 'string', 'max:30'],
             'is_active' => ['required', 'boolean'],
         ]);
+
+        // Fokus Teknik Informatika / Informatika (diisi otomatis dari konfigurasi)
+        $validated['department'] = self::DEFAULT_DEPARTMENT;
+        $validated['program'] = self::DEFAULT_PROGRAM;
+
+        return $validated;
     }
 
     private function classOptions(): array

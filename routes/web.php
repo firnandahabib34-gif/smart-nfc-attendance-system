@@ -3,6 +3,7 @@
 use App\Http\Controllers\AttendanceController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\ProfileController;
+use App\Http\Controllers\ScheduleController;
 use App\Http\Controllers\SettingsController;
 use App\Http\Controllers\StudentController;
 use App\Http\Middleware\PreventBackHistory;
@@ -30,6 +31,9 @@ Route::middleware(['auth', PreventBackHistory::class])->group(function () {
 
     Route::resource('students', StudentController::class)->only(['index', 'store', 'update', 'destroy']);
 
+    Route::resource('schedules', ScheduleController::class)->only(['index', 'store', 'update', 'destroy']);
+    Route::patch('/schedules/{schedule}/toggle', [ScheduleController::class, 'toggle'])->name('schedules.toggle');
+
     Route::get('/nfc', [AttendanceController::class, 'nfcIndex'])->name('nfc.index');
     Route::get('/nfc/status', [AttendanceController::class, 'nfcStatus'])->name('nfc.status');
     Route::post('/nfc/enroll/start/{student}', [AttendanceController::class, 'startEnrollment'])->name('nfc.enroll.start');
@@ -38,6 +42,7 @@ Route::middleware(['auth', PreventBackHistory::class])->group(function () {
 
     Route::get('/attendance', [AttendanceController::class, 'index'])->name('attendance.index');
     Route::get('/attendance/export', [AttendanceController::class, 'export'])->name('attendance.export');
+    Route::get('/attendance/export-pdf', [AttendanceController::class, 'exportPdf'])->name('attendance.export.pdf');
 
     Route::get('/settings', [SettingsController::class, 'index'])->name('settings.index');
     Route::put('/settings', [SettingsController::class, 'update'])->name('settings.update');

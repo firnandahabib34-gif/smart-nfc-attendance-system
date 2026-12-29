@@ -9,6 +9,7 @@ class NfcLog extends Model
 {
     protected $fillable = [
         'student_id',
+        'schedule_id',
         'nfc_uid',
         'event_type',
         'result',
@@ -19,5 +20,10 @@ class NfcLog extends Model
     public function student(): BelongsTo
     {
         return $this->belongsTo(Student::class);
+    }
+
+    public function schedule(): BelongsTo
+    {
+        return $this->belongsTo(Schedule::class);
     }
 }

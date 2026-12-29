@@ -38,7 +38,7 @@
         <div class="panel-heading">
             <div>
                 <div class="panel-title">Integrasi perangkat ESP32 + MFRC522</div>
-                <div class="panel-subtitle">Tap 1 = Check-in otomatis · Tap 2 (setelah {{ $scanCooldownSeconds }} dtk) = Check-out otomatis · Tanpa tombol fisik.</div>
+                <div class="panel-subtitle">Absensi otomatis mengikuti jadwal kuliah offline aktif · anti double-tap {{ $scanCooldownSeconds }} dtk · tanpa tombol fisik.</div>
             </div>
             <span class="badge {{ $deviceApiConfigured ? 'badge-present' : 'badge-inactive' }}">{{ $deviceApiConfigured ? 'Token perangkat siap' : 'Atur token perangkat' }}</span>
         </div>
@@ -133,19 +133,20 @@
             </div>
         </div>
         <div class="table-wrap"><table class="data-table">
-            <thead><tr><th>Waktu</th><th>Mahasiswa</th><th>UID NFC</th><th>Aktivitas</th><th>Perangkat</th><th>Hasil</th></tr></thead>
+            <thead><tr><th>Waktu</th><th>Mahasiswa</th><th>MK</th><th>UID NFC</th><th>Aktivitas</th><th>Perangkat</th><th>Hasil</th></tr></thead>
             <tbody id="nfc-logs-body">
                 @forelse ($recentLogs as $log)
                     <tr>
                         <td>{{ $log->created_at->format('d M Y H:i:s') }}</td>
                         <td>{{ $log->student?->name ?? 'Tidak dikenal' }}</td>
+                        <td>{{ $log->schedule?->course_code ?? '—' }}</td>
                         <td>@if ($log->nfc_uid)<code class="uid-pill">{{ $log->nfc_uid }}</code>@else — @endif</td>
                         <td>{{ $eventLabels[$log->event_type] ?? $log->event_type }}</td>
                         <td>{{ $log->device_id ?: '—' }}</td>
                         <td><span class="badge {{ $log->result === 'success' ? 'badge-present' : ($log->result === 'failed' ? 'badge-absent' : 'badge-inactive') }}">{{ $resultLabels[$log->result] ?? $log->result }}</span></td>
                     </tr>
                 @empty
-                    <tr><td colspan="6"><div class="empty-state">Belum ada aktivitas dari perangkat NFC.</div></td></tr>
+                    <tr><td colspan="7"><div class="empty-state">Belum ada aktivitas dari perangkat NFC.</div></td></tr>
                 @endforelse
             </tbody>
         </table></div>
@@ -206,7 +207,7 @@
             if (!body) return;
             if (countEl) countEl.textContent = String(logs.length);
             if (!logs.length) {
-                body.innerHTML = '<tr><td colspan="6"><div class="empty-state">Belum ada aktivitas dari perangkat NFC.</div></td></tr>';
+                body.innerHTML = '<tr><td colspan="7"><div class="empty-state">Belum ada aktivitas dari perangkat NFC.</div></td></tr>';
                 return;
             }
             body.innerHTML = logs.map((log) => {
@@ -215,6 +216,7 @@
                 return `<tr>
                     <td>${esc(log.time)}</td>
                     <td>${esc(log.student_name)}</td>
+                    <td>${esc(log.course_code || '—')}</td>
                     <td>${uidHtml}</td>
                     <td>${esc(log.event_label)}</td>
                     <td>${esc(log.device_id)}</td>
