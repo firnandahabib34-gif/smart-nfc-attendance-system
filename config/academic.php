@@ -14,6 +14,5 @@ return [
         'Pagi Mobile B',
         'Pagi IoT C',
         'Pagi AI D',
-        'Pagi Web E',
     ],
 ];

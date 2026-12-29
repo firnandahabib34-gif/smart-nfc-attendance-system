@@ -16,8 +16,6 @@ class Schedule extends Model
         3 => 'Rabu',
         4 => 'Kamis',
         5 => 'Jumat',
-        6 => 'Sabtu',
-        7 => 'Minggu',
     ];
 
     public const TYPE_LABELS = [
